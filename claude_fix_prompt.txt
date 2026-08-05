@@ -1,0 +1,12 @@
+Fix the DIN96_Breakout PCB routing so it passes DRC, then regenerate the fab outputs.
+
+Context: C:\ai_projects\d19\MP4RC_KiCad\DIN96_Breakout contains a board you previously generated with your own scripts (emit_final_pcb.py / hand-written router, per PINOUT.md). The netlist and pin mapping have been independently VERIFIED CORRECT — do NOT change any net assignments, pad→net mappings, footprints, or the DIN pinout. The problem is only the physical routing: drc_report.json (2026-08-04) shows 448 errors including 174 tracks_crossing — real same-layer shorts between different nets (e.g. an MGND_BUS track crossing a GND_BUS track on F.Cu). DIN96_Breakout_Gerbers.zip was exported from that broken state and is not fab-ready.
+
+Task:
+1. Fix the routing in DIN96_Breakout.kicad_pcb so DRC is clean: 0 errors (warnings like silkscreen overlap are acceptable). Use your generator scripts if they're still around (check the project folder and C:\ai_projects\d19 for emit_final_pcb.py or similar), or fix tracks directly in the .kicad_pcb. The layer-aware collision-checker improvement you described in PINOUT.md is the right starting point: same X/Y position on different copper layers is fine, same-layer crossings of different nets are not. Preserve every net's connectivity — unconnected_items must stay EMPTY.
+2. Verify headlessly with kicad-cli (KiCad 10.0.5 generated the existing report; locate kicad-cli.exe, e.g. under Program Files\KiCad): kicad-cli pcb drc --format json --output drc_report.json DIN96_Breakout.kicad_pcb — iterate until errors = 0.
+3. Only after DRC is clean, regenerate gerbers + drill files into gerbers/ (kicad-cli pcb export gerbers / drill) and re-zip as DIN96_Breakout_Gerbers.zip, overwriting the known-bad one.
+4. Update PINOUT.md: rewrite the "Known issue: ~65 residual DRC shorts" section to reflect the final state (what was fixed, date, final DRC numbers), and add a note that the .kicad_sch is stale (Aug 3) while the PCB (source of truth) is Aug 4 — do not run "Update PCB from Schematic".
+5. Do NOT modify the .kicad_sch, do NOT change any nets, do NOT send anything to fab.
+
+Report at the end: final DRC error/warning counts, the approach used, and any nets you had to re-route by hand.

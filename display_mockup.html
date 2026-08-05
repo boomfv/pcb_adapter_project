@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>MP4RC Preamp — Display Mockup (128×160 ST7735S)</title>
+<!--
+  MP4RC Preamp front-panel display mockup.
+  Canvas-rendered from the exact row math in PROJECT_PLAN.md:
+    title 13px + 4 × 36px channel rows + 3px slack = 160px.
+  Simulated data only — no hardware required.
+  Controls: click canvas (or buttons) to cycle Meters → Status → Settings.
+-->
+<style>
+  body { background:#1a1a1a; color:#ccc; font-family:monospace;
+         display:flex; flex-direction:column; align-items:center; padding:16px; }
+  h1   { font-size:14px; letter-spacing:2px; }
+  canvas { background:#000; border:1px solid #444; image-rendering:pixelated; cursor:pointer; }
+  #btns { margin-top:12px; display:flex; gap:8px; }
+  button { background:#333; color:#ccc; border:1px solid #555; font-family:monospace;
+           padding:6px 14px; cursor:pointer; }
+  button:hover { background:#444; }
+  button.active { background:#555; color:#fff; }
+  #note { margin-top:10px; font-size:11px; color:#777; max-width:512px; text-align:center; }
+</style>
+</head>
+<body>
+<h1>MP4RC PREAMP — 128×160 MOCKUP</h1>
+<canvas id="tft" width="512" height="640"></canvas>
+<div id="btns">
+  <button data-page="0" class="active">Meters</button>
+  <button data-page="1">Status</button>
+  <button data-page="2">Settings</button>
+  <button id="resetPeaks">Reset peaks</button>
+</div>
+<div id="note">Click the screen to cycle pages (= long-press). On Settings,
+click a row to toggle it (= ENC1 rotate + short-press). Peak ticks decay;
+"Reset peaks" = double-tap. Red square = latched clip LED for that channel.</div>
+
+<script>
+const S = 4;                       // scale: 128×160 logical → 512×640
+const cv = document.getElementById('tft');
+const ctx = cv.getContext('2d');
+
+// ---- Simulated channel state -------------------------------------
+const ch = [0,1,2,3].map(i => ({
+  level: -30,                      // live envelope, dBFS
+  target: -20,
+  peak: -30,                       // peak hold, decays
+  gain: [12, 24, 6, 18][i],
+  mode: i === 2 ? 'LINE' : 'MIC',
+  hpf:  i === 2 ? false : true,
+  clipUntil: 0,                    // clip LED latch timestamp
+}));
+let link12 = false, link34 = true, softClip = false, ota = false;
+let page = 0, settingsCursor = 0;
+const settingsItems = ['Soft clip', 'Link 1+2', 'Link 3+4', 'OTA update mode', 'Back'];
+
+// ---- Colors -------------------------------------------------------
+const C = { text:'#dddddd', dim:'#777777', mic:'#35d65a', line:'#29b6f6',
+            tick:'#ffffff', clip:'#ff3b30' };
+
+// ---- Helpers ------------------------------------------------------
+function barGradient(x, w) {
+  const g = ctx.createLinearGradient(x, 0, x + w, 0);
+  g.addColorStop(0.00, '#2ecc40');
+  g.addColorStop(0.60, '#2ecc40');
+  g.addColorStop(0.75, '#ffb300');
+  g.addColorStop(0.90, '#ff3b30');
+  g.addColorStop(1.00, '#ff3b30');
+  return g;
+}
+const db2x = db => Math.max(0, Math.min(80, (db + 40) / 40 * 80));  // −40…0 → 0…80px
+
+function drawBar(c, rowY) {
+  // Bar row: 18px, starts rowY+4. Bar body 12px tall at rowY+7.
+  ctx.fillStyle = C.text;
+  ctx.font = 'bold 9px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(String(c + 1), 4, rowY + 16);
+
+  const bx = 14, bw = 80, by = rowY + 7, bh = 12;
+  ctx.strokeStyle = '#333';
+  ctx.strokeRect(bx - 0.5, by - 0.5, bw + 1, bh + 1);
+
+  const st = ch[c];
+  const lw = db2x(st.level);
+  if (lw > 0) {
+    ctx.fillStyle = barGradient(bx, bw);
+    ctx.save(); ctx.beginPath(); ctx.rect(bx, by, lw, bh); ctx.clip();
+    ctx.fillRect(bx, by, bw, bh); ctx.restore();
+  }
+  // Peak-hold tick
+  const px = bx + db2x(st.peak);
+  ctx.fillStyle = C.tick;
+  ctx.fillRect(px, by, 1, bh);
+
+  // Latched clip marker (mirrors the bezel LED)
+  if (performance.now() < st.clipUntil) {
+    ctx.fillStyle = C.clip;
+    ctx.fillRect(bx + bw + 2, by, 4, 4);
+  }
+  // Gain readout, right-aligned
+  ctx.fillStyle = C.text;
+  ctx.font = '8px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText('+' + st.gain + 'dB', 126, rowY + 16);
+}
+
+function drawStatusRow(c, rowY) {
+  // Status row: 11px at rowY+23
+  const st = ch[c];
+  const y = rowY + 32;
+  ctx.font = '7px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = st.mode === 'MIC' ? C.mic : C.line;
+  ctx.fillText(st.mode, 14, y);
+  ctx.fillStyle = st.hpf ? C.text : C.dim;
+  ctx.fillText(st.hpf ? 'HPF+' : 'HPF-', 40, y);
+  const linked = (c < 2) ? link12 : link34;
+  ctx.fillStyle = linked ? C.text : C.dim;
+  ctx.fillText(linked ? 'LNK●' : 'LNK·', 66, y);
+  ctx.fillStyle = C.text;
+  ctx.textAlign = 'right';
+  ctx.fillText(st.level.toFixed(1), 126, y);
+}
+
+// ---- Pages --------------------------------------------------------
+function drawMeters() {
+  ctx.fillStyle = C.text;
+  ctx.font = 'bold 9px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('MP4RC PREAMP', 64, 10);
+  ctx.fillStyle = '#444';
+  ctx.fillRect(0, 12, 128, 1);            // rule folded into title row
+  for (let c = 0; c < 4; c++) {
+    const rowY = 13 + c * 36;
+    drawBar(c, rowY);
+    drawStatusRow(c, rowY);
+  }
+}
+
+function drawStatus() {
+  ctx.fillStyle = C.text;
+  ctx.font = 'bold 9px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('STATUS', 64, 10);
+  ctx.fillStyle = '#444'; ctx.fillRect(0, 12, 128, 1);
+  ctx.font = '8px monospace';
+  ch.forEach((st, i) => {
+    const y = 30 + i * 22;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = C.text;
+    ctx.fillText('CH' + (i + 1), 6, y);
+    ctx.fillStyle = st.mode === 'MIC' ? C.mic : C.line;
+    ctx.fillText(st.mode, 30, y);
+    ctx.fillStyle = C.text;
+    ctx.fillText('+' + st.gain + 'dB', 62, y);
+    ctx.fillStyle = st.hpf ? C.text : C.dim;
+    ctx.fillText(st.hpf ? 'HPF+' : 'HPF-', 92, y);
+    const linked = (i < 2) ? link12 : link34;
+    ctx.fillStyle = linked ? C.text : C.dim;
+    ctx.textAlign = 'right';
+    ctx.fillText(linked ? '●' : '·', 126, y);
+  });
+  ctx.textAlign = 'left';
+  ctx.fillStyle = softClip ? C.text : C.dim;
+  ctx.fillText('SOFT CLIP: ' + (softClip ? 'ON' : 'OFF'), 6, 126);
+  ctx.fillStyle = C.dim;
+  ctx.fillText('FW 0.1.0-dev', 6, 140);
+}
+
+function drawSettings() {
+  ctx.fillStyle = C.text;
+  ctx.font = 'bold 9px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('SETTINGS', 64, 10);
+  ctx.fillStyle = '#444'; ctx.fillRect(0, 12, 128, 1);
+  const vals = [softClip ? 'ON' : 'OFF', link12 ? 'ON' : 'OFF',
+                link34 ? 'ON' : 'OFF', ota ? 'WiFi ON' : 'OFF', ''];
+  ctx.font = '8px monospace';
+  settingsItems.forEach((label, i) => {
+    const y = 32 + i * 18;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = i === settingsCursor ? C.text : C.dim;
+    ctx.fillText((i === settingsCursor ? '>' : ' ') + ' ' + label, 6, y);
+    ctx.textAlign = 'right';
+    ctx.fillText(vals[i], 124, y);
+  });
+  ctx.textAlign = 'center';
+  ctx.fillStyle = C.dim;
+  ctx.font = '6px monospace';
+  ctx.fillText('ENC1: rotate=move press=toggle', 64, 146);
+  ctx.fillText('long-press = exit', 64, 154);
+}
+
+function draw() {
+  ctx.setTransform(S, 0, 0, S, 0, 0);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, 128, 160);
+  [drawMeters, drawStatus, drawSettings][page]();
+}
+
+// ---- Simulation ---------------------------------------------------
+function tick() {
+  const now = performance.now();
+  ch.forEach(st => {
+    if (Math.random() < 0.05) st.target = -34 + Math.random() * 34;
+    st.level += (st.target - st.level) * 0.15 + (Math.random() - 0.5) * 1.5;
+    st.level = Math.max(-40, Math.min(0.2, st.level));
+    if (st.level > st.peak) st.peak = st.level;
+    else st.peak = Math.max(st.level, st.peak - 0.03);   // slow decay
+    if (st.level >= -0.5) st.clipUntil = now + 1000;     // clip latch ~1s
+  });
+  draw();
+  requestAnimationFrame(tick);
+}
+
+// ---- Input --------------------------------------------------------
+function setPage(p) {
+  page = p;
+  document.querySelectorAll('#btns button[data-page]').forEach(b =>
+    b.classList.toggle('active', +b.dataset.page === p));
+}
+document.querySelectorAll('#btns button[data-page]').forEach(b =>
+  b.addEventListener('click', () => setPage(+b.dataset.page)));
+document.getElementById('resetPeaks').addEventListener('click', () =>
+  ch.forEach(st => st.peak = st.level));
+cv.addEventListener('click', e => {
+  if (page === 2) {
+    // Click a settings row = ENC1 rotate-to-row + short-press
+    const r = cv.getBoundingClientRect();
+    const ly = (e.clientY - r.top) / S;
+    const i = Math.round((ly - 32) / 18);
+    if (i >= 0 && i < settingsItems.length) {
+      settingsCursor = i;
+      if (i === 0) softClip = !softClip;
+      if (i === 1) link12 = !link12;
+      if (i === 2) link34 = !link34;
+      if (i === 3) ota = !ota;
+      if (i === 4) setPage(0);
+    }
+  } else {
+    setPage((page + 1) % 3);   // long-press = cycle pages
+  }
+});
+
+tick();
+</script>
+</body>
+</html>
